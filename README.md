@@ -6,7 +6,8 @@
 
 Built for **Cosmo Hacks 2026** (Tech for Student & Community Life), College/University division.
 
-- Live app: _(link pending)_
+- Live camera version (open it on a phone): https://leopro-gramador.github.io/bachemap/en-vivo/
+- Photo app: _(link pending)_
 - Demo video: _(link pending)_
 
 ## The problem
