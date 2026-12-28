@@ -20,7 +20,7 @@ const lienzo = document.createElement("canvas");
 lienzo.width = lienzo.height = TAM;
 const pincel = lienzo.getContext("2d", { willReadFrequently: true });
 
-let sesion, posicion = null, seguidos = [0, 0, 0, 0];
+let motor, posicion = null, seguidos = [0, 0, 0, 0];
 let puntos = JSON.parse(localStorage.getItem("bachemap") || "[]");
 
 // ---- Mapa ----
@@ -57,6 +57,63 @@ function guardar(clase, porcentaje) {
   mostrarPuntos();
 }
 
+// ---- Motor: el que corre el modelo ----
+const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+const RAPIDO = 120;  // ms por cuadro; si el procesador lo logra, no hace falta probar la tarjeta gráfica
+
+// La primera visita se recarga una vez para que el navegador permita usar varios núcleos
+if ("serviceWorker" in navigator && !window.crossOriginIsolated) {
+  navigator.serviceWorker.register("aislar.js").then(() => navigator.serviceWorker.ready).then(() => {
+    if (sessionStorage.getItem("recargada")) return;
+    sessionStorage.setItem("recargada", "si");
+    location.reload();
+  }).catch(() => {});  // sin esto también funciona, solo que más lento
+}
+
+function cargarScript(url) {
+  return new Promise((listo, falla) => {
+    const script = document.createElement("script");
+    script.src = url;
+    script.onload = listo;
+    script.onerror = () => falla(new Error("no se pudo descargar el motor del modelo"));
+    document.head.append(script);
+  });
+}
+
+async function crearMotor(archivo, proveedor, nombre) {
+  await cargarScript(ORT + archivo);
+  const libreria = window.ort;
+  if (proveedor === "wasm") libreria.env.wasm.numThreads = nucleos();
+  const sesion = await libreria.InferenceSession.create("modelo.onnx", { executionProviders: [proveedor] });
+  const nuevo = { libreria, sesion, nombre };
+  // Las primeras vueltas siempre son lentas, así que se mide después de calentar
+  const vacio = new Float32Array(3 * TAM * TAM);
+  for (let i = 0; i < 2; i++) await correr(nuevo, vacio);
+  const inicio = performance.now();
+  for (let i = 0; i < 3; i++) await correr(nuevo, vacio);
+  nuevo.ms = (performance.now() - inicio) / 3;
+  return nuevo;
+}
+
+function nucleos() {
+  return window.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+}
+
+async function elegirMotor() {
+  const cpu = await crearMotor("ort.wasm.min.js", "wasm", `procesador, ${nucleos()} núcleo(s)`);
+  if (cpu.ms <= RAPIDO || !navigator.gpu) return cpu;
+  try {
+    const gpu = await crearMotor("ort.webgpu.min.js", "webgpu", "tarjeta gráfica");
+    if (gpu.ms < cpu.ms) return gpu;
+  } catch { /* hay celulares que anuncian WebGPU y no lo pueden usar */ }
+  return cpu;
+}
+
+async function correr({ libreria, sesion }, datos) {
+  const entrada = new libreria.Tensor("float32", datos, [1, 3, TAM, TAM]);
+  return (await sesion.run({ [sesion.inputNames[0]]: entrada }))[sesion.outputNames[0]];
+}
+
 // ---- Modelo ----
 function prepararCuadro() {
   // Se conserva la proporción del video y lo que sobra se rellena de gris
@@ -72,7 +129,7 @@ function prepararCuadro() {
     datos[n + i] = pixeles[4 * i + 1] / 255;
     datos[2 * n + i] = pixeles[4 * i + 2] / 255;
   }
-  return { tensor: new ort.Tensor("float32", datos, [1, 3, TAM, TAM]), escala, x0, y0 };
+  return { datos, escala, x0, y0 };
 }
 
 function leerRecuadros(salida, { escala, x0, y0 }) {
@@ -126,7 +183,7 @@ async function ciclo() {
   let antes = performance.now(), promedio = 0;
   while (video.srcObject) {
     const cuadro = prepararCuadro();
-    const salida = (await sesion.run({ [sesion.inputNames[0]]: cuadro.tensor }))[sesion.outputNames[0]];
+    const salida = await correr(motor, cuadro.datos);
     const cajas = leerRecuadros(salida, cuadro);
     dibujar(cajas);
 
@@ -143,7 +200,7 @@ async function ciclo() {
     antes = ahora;
     promedio = promedio ? promedio * .9 + fps * .1 : fps;
     const gps = posicion ? `GPS ±${Math.round(posicion.accuracy)} m` : "Buscando GPS, los daños aún no se guardan";
-    $("estado").textContent = `${promedio.toFixed(1)} cuadros por segundo. ${gps}. ${puntos.length} en el mapa.`;
+    $("estado").textContent = `${promedio.toFixed(1)} cuadros por segundo (${motor.nombre}). ${gps}. ${puntos.length} en el mapa.`;
     await new Promise(requestAnimationFrame);  // deja respirar a la página
   }
 }
@@ -159,8 +216,8 @@ $("iniciar").addEventListener("click", async () => {
   }
   $("iniciar").disabled = true;
   try {
-    $("estado").textContent = "Cargando el modelo (unos 10 MB la primera vez)...";
-    sesion ??= await ort.InferenceSession.create("modelo.onnx", { executionProviders: ["webgpu", "wasm"] });
+    $("estado").textContent = "Cargando el modelo y midiendo tu celular. La primera vez tarda más...";
+    motor ??= await elegirMotor();
     $("estado").textContent = "Abriendo la cámara...";
     video.srcObject = await navigator.mediaDevices.getUserMedia(
       { video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false });

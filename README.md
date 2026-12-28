@@ -58,7 +58,7 @@ Precision (how many detections are right) and recall (how much of the damage is 
 
 ### Live version
 
-`en-vivo/` is a web page that runs a smaller model (YOLO11n, 416 px) inside the phone's browser with ONNX Runtime Web. The video never leaves the phone. Damage has to appear in three frames in a row before it is saved to the map, which filters out one-frame mistakes.
+`en-vivo/` is a web page that runs a smaller model (YOLO11n, 416 px) inside the phone's browser with ONNX Runtime Web. The video never leaves the phone. It uses several CPU cores and tries the GPU when the CPU is slow, then keeps the faster one. Damage has to appear in three frames in a row before it is saved to the map, which filters out one-frame mistakes.
 
 The small model scores mAP50 0.680 on the same validation photos: D10 0.857, D20 0.690, D00 0.685 and potholes 0.487. The page has been tested with a simulated camera and GPS, not yet on a real phone.
 
