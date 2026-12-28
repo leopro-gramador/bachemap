@@ -59,6 +59,7 @@ function guardar(clase, porcentaje) {
 
 // ---- Motor: el que corre el modelo ----
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+const ESPERA = 20000;  // ms máximos para probar la tarjeta gráfica
 const RAPIDO = 120;  // ms por cuadro; si el procesador lo logra, no hace falta probar la tarjeta gráfica
 
 // La primera visita se recarga una vez para que el navegador permita usar varios núcleos
@@ -103,8 +104,11 @@ async function elegirMotor() {
   const cpu = await crearMotor("ort.wasm.min.js", "wasm", `procesador, ${nucleos()} núcleo(s)`);
   if (cpu.ms <= RAPIDO || !navigator.gpu) return cpu;
   try {
-    const gpu = await crearMotor("ort.webgpu.min.js", "webgpu", "tarjeta gráfica");
-    if (gpu.ms < cpu.ms) return gpu;
+    const tarjeta = await navigator.gpu.requestAdapter();
+    if (!tarjeta || tarjeta.info?.isFallbackAdapter) return cpu;  // no hay, o es simulada y muy lenta
+    const limite = new Promise(listo => setTimeout(listo, ESPERA));
+    const gpu = await Promise.race([crearMotor("ort.webgpu.min.js", "webgpu", "tarjeta gráfica"), limite]);
+    if (gpu && gpu.ms < cpu.ms) return gpu;
   } catch { /* hay celulares que anuncian WebGPU y no lo pueden usar */ }
   return cpu;
 }
