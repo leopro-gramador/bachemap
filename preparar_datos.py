@@ -1,6 +1,10 @@
 """Convierte el dataset RDD2022 (fotos + etiquetas XML) al formato que usa YOLO.
 
-Uso:  python preparar_datos.py CARPETA_RDD2022 CARPETA_SALIDA
+Uso:  python preparar_datos.py CARPETA_RDD2022 CARPETA_SALIDA [CARPETA_EXTRA]
+
+CARPETA_EXTRA es opcional: otra carpeta con paises (Japon y Chequia). De ahi solo se
+toman las fotos con baches, y solo para entrenar. Asi la calificacion no cambia de
+examen y se pueden comparar los modelos.
 
 RDD2022 trae un archivo XML por foto con las esquinas de cada recuadro en pixeles.
 YOLO pide un TXT por foto, con una linea por recuadro:
@@ -16,6 +20,7 @@ from pathlib import Path
 # parches) no son un daño que queramos reportar, asi que se ignoran.
 CLASES = {"D00": 0, "D10": 1, "D20": 2, "D40": 3}
 PAISES = ["India", "China_MotorBike"]
+PAISES_EXTRA = ["Japan", "Czech"]
 
 BLOQUE = 50          # fotos seguidas que van juntas
 VALIDACION = 0.15    # parte de los datos que el modelo no ve al entrenar
@@ -44,7 +49,26 @@ def leer_xml(ruta):
     return lineas
 
 
-def main(origen, salida):
+def guardar(foto, lineas, salida, parte):
+    for carpeta in ("images", "labels"):
+        (salida / carpeta / parte).mkdir(parents=True, exist_ok=True)
+    shutil.copy(foto, salida / "images" / parte / foto.name)
+    (salida / "labels" / parte / f"{foto.stem}.txt").write_text("\n".join(lineas))
+
+
+def agregar_extra(extra, salida):
+    """Suma a train las fotos con baches de otros paises. Regresa cuantas fueron."""
+    total = 0
+    for pais in PAISES_EXTRA:
+        for foto in sorted((extra / pais / "images").glob("*.jpg")):
+            lineas = leer_xml(extra / pais / "annotations" / "xmls" / f"{foto.stem}.xml")
+            if any(linea.startswith(f"{CLASES['D40']} ") for linea in lineas):
+                guardar(foto, lineas, salida, "train")
+                total += 1
+    return total
+
+
+def main(origen, salida, extra=None):
     random.seed(0)  # siempre sale la misma division
     conteo = {"train": 0, "val": 0}
     for pais in PAISES:
@@ -62,11 +86,11 @@ def main(origen, salida):
                 lineas = leer_xml(xml)
                 if not lineas and random.random() > VACIAS:
                     continue
-                for carpeta in ("images", "labels"):
-                    (salida / carpeta / parte).mkdir(parents=True, exist_ok=True)
-                shutil.copy(foto, salida / "images" / parte / foto.name)
-                (salida / "labels" / parte / f"{foto.stem}.txt").write_text("\n".join(lineas))
+                guardar(foto, lineas, salida, parte)
                 conteo[parte] += 1
+
+    if extra:
+        conteo["train"] += agregar_extra(extra, salida)
 
     nombres = "\n".join(f"  {i}: {c}" for c, i in CLASES.items())
     (salida / "data.yaml").write_text(
@@ -75,4 +99,4 @@ def main(origen, salida):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(*(Path(ruta) for ruta in sys.argv[1:]))
