@@ -2,11 +2,12 @@
 //
 // 1. La cámara da un cuadro de video y se ajusta a 416 x 416.
 // 2. El modelo YOLO (modelo.onnx) regresa recuadros con su clase y seguridad.
-// 3. Si el mismo daño sale en varios cuadros seguidos, se guarda en el mapa.
+// 3. Si el mismo daño sale en 3 de los últimos 5 cuadros, se guarda en el mapa.
 
 const TAM = 416;
-const SEGURIDAD_MINIMA = 0.35;
-const REPETICIONES = 3;       // cuadros en que debe salir un daño para guardarlo
+const SEGURIDAD_MINIMA = 0.25;  // con 0.35 se le iban 2 de cada 3 baches
+const REPETICIONES = 3;       // cuadros en que debe salir un daño para guardarlo...
+const MEMORIA = 5;            // ...de los últimos 5
 const DISTANCIA_MINIMA = 10;  // metros; más cerca se toma como el mismo daño
 const BACHE_GRANDE = 3;       // % de la imagen, igual que en funciones.py
 
@@ -20,7 +21,7 @@ const lienzo = document.createElement("canvas");
 lienzo.width = lienzo.height = TAM;
 const pincel = lienzo.getContext("2d", { willReadFrequently: true });
 
-let motor, posicion = null, seguidos = [0, 0, 0, 0];
+let motor, posicion = null, ultimos = [[], [], [], []];
 let puntos = JSON.parse(localStorage.getItem("bachemap") || "[]");
 
 // ---- Mapa ----
@@ -88,10 +89,10 @@ async function crearMotor(archivo, proveedor, nombre) {
   const sesion = await libreria.InferenceSession.create("modelo.onnx", { executionProviders: [proveedor] });
   const nuevo = { libreria, sesion, nombre };
   // Las primeras vueltas siempre son lentas, así que se mide después de calentar
-  const vacio = new Float32Array(3 * TAM * TAM);
-  for (let i = 0; i < 2; i++) await correr(nuevo, vacio);
+  const prueba = Float32Array.from({ length: 3 * TAM * TAM }, (_, i) => (i * 7919 % 256) / 255);
+  for (let i = 0; i < 2; i++) await correr(nuevo, prueba);
   const inicio = performance.now();
-  for (let i = 0; i < 3; i++) await correr(nuevo, vacio);
+  for (let i = 0; i < 3; i++) nuevo.salida = (await correr(nuevo, prueba)).data;
   nuevo.ms = (performance.now() - inicio) / 3;
   return nuevo;
 }
@@ -108,9 +109,16 @@ async function elegirMotor() {
     if (!tarjeta || tarjeta.info?.isFallbackAdapter) return cpu;  // no hay, o es simulada y muy lenta
     const limite = new Promise(listo => setTimeout(listo, ESPERA));
     const gpu = await Promise.race([crearMotor("ort.webgpu.min.js", "webgpu", "tarjeta gráfica"), limite]);
-    if (gpu && gpu.ms < cpu.ms) return gpu;
+    if (gpu && gpu.ms < cpu.ms && diferencia(cpu.salida, gpu.salida) < 1) return gpu;
   } catch { /* hay celulares que anuncian WebGPU y no lo pueden usar */ }
   return cpu;
+}
+
+// Algunas tarjetas gráficas de celular calculan mal. Si no da lo mismo que el procesador, no se usa.
+function diferencia(a, b) {
+  let suma = 0;
+  for (let i = 0; i < a.length; i++) suma += Math.abs(a[i] - b[i]);
+  return suma / a.length;  // en pixeles, promedio
 }
 
 async function correr({ libreria, sesion }, datos) {
@@ -194,8 +202,8 @@ async function ciclo() {
     const area = video.videoWidth * video.videoHeight;
     for (let clase = 0; clase < CLASES.length; clase++) {
       const deClase = cajas.filter(c => c.clase === clase);
-      seguidos[clase] = deClase.length ? seguidos[clase] + 1 : 0;
-      if (seguidos[clase] >= REPETICIONES) {
+      ultimos[clase] = [...ultimos[clase], deClase.length > 0].slice(-MEMORIA);
+      if (deClase.length && ultimos[clase].filter(Boolean).length >= REPETICIONES) {
         guardar(clase, Math.max(...deClase.map(c => c.w * c.h)) / area * 100);
       }
     }
