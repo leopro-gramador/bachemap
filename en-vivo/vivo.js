@@ -1,0 +1,202 @@
+// BacheMap en vivo: corre el modelo dentro del navegador, cuadro por cuadro.
+//
+// 1. La cámara da un cuadro de video y se ajusta a 416 x 416.
+// 2. El modelo YOLO (modelo.onnx) regresa recuadros con su clase y seguridad.
+// 3. Si el mismo daño sale en varios cuadros seguidos, se guarda en el mapa.
+
+const TAM = 416;
+const SEGURIDAD_MINIMA = 0.35;
+const REPETICIONES = 3;       // cuadros en que debe salir un daño para guardarlo
+const DISTANCIA_MINIMA = 10;  // metros; más cerca se toma como el mismo daño
+const BACHE_GRANDE = 3;       // % de la imagen, igual que en funciones.py
+
+const CLASES = ["grieta a lo largo", "grieta a lo ancho", "zona cuarteada", "bache"];
+const COLORES = { alta: "red", media: "orange", baja: "blue" };
+
+const $ = id => document.getElementById(id);
+const video = $("video"), cuadros = $("cuadros"), dibujo = cuadros.getContext("2d");
+
+const lienzo = document.createElement("canvas");
+lienzo.width = lienzo.height = TAM;
+const pincel = lienzo.getContext("2d", { willReadFrequently: true });
+
+let sesion, posicion = null, seguidos = [0, 0, 0, 0];
+let puntos = JSON.parse(localStorage.getItem("bachemap") || "[]");
+
+// ---- Mapa ----
+const mapa = L.map("mapa").setView([19.0433, -98.1981], 13);  // Zócalo de Puebla
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(mapa);
+const capa = L.layerGroup().addTo(mapa);
+const yo = L.circleMarker([0, 0], { radius: 6, color: "#fff", weight: 2, fillColor: "#1d1d1f", fillOpacity: 1 });
+
+function mostrarPuntos() {
+  capa.clearLayers();
+  for (const p of puntos) {
+    L.circleMarker([p.lat, p.lon], { radius: 10, color: "#fff", weight: 2, fillColor: COLORES[p.gravedad], fillOpacity: .9 })
+      .bindPopup(`${p.daño}. Gravedad estimada: ${p.gravedad}`).addTo(capa);
+  }
+  $("descargar").disabled = $("borrar").disabled = puntos.length === 0;
+}
+
+// ---- Reglas (las mismas que funciones.py) ----
+function gravedad(clase, porcentaje) {
+  if (clase === 3) return porcentaje >= BACHE_GRANDE ? "alta" : "media";
+  return clase === 2 ? "media" : "baja";
+}
+
+function guardar(clase, porcentaje) {
+  if (!posicion) return;
+  const aqui = L.latLng(posicion.latitude, posicion.longitude);
+  // Con mala señal el GPS se equivoca más, así que se pide más separación
+  const separacion = Math.max(DISTANCIA_MINIMA, posicion.accuracy);
+  if (puntos.some(p => p.clase === clase && aqui.distanceTo([p.lat, p.lon]) < separacion)) return;
+  puntos.push({ clase, daño: CLASES[clase], gravedad: gravedad(clase, porcentaje),
+    lat: +aqui.lat.toFixed(6), lon: +aqui.lng.toFixed(6), fecha: new Date().toLocaleDateString("sv") });
+  localStorage.setItem("bachemap", JSON.stringify(puntos));
+  mostrarPuntos();
+}
+
+// ---- Modelo ----
+function prepararCuadro() {
+  // Se conserva la proporción del video y lo que sobra se rellena de gris
+  const w = video.videoWidth, h = video.videoHeight, escala = TAM / Math.max(w, h);
+  const x0 = (TAM - w * escala) / 2, y0 = (TAM - h * escala) / 2;
+  pincel.fillStyle = "rgb(114,114,114)";
+  pincel.fillRect(0, 0, TAM, TAM);
+  pincel.drawImage(video, x0, y0, w * escala, h * escala);
+  const pixeles = pincel.getImageData(0, 0, TAM, TAM).data, n = TAM * TAM;
+  const datos = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    datos[i] = pixeles[4 * i] / 255;
+    datos[n + i] = pixeles[4 * i + 1] / 255;
+    datos[2 * n + i] = pixeles[4 * i + 2] / 255;
+  }
+  return { tensor: new ort.Tensor("float32", datos, [1, 3, TAM, TAM]), escala, x0, y0 };
+}
+
+function leerRecuadros(salida, { escala, x0, y0 }) {
+  const [, filas, n] = salida.dims, d = salida.data, cajas = [];
+  for (let i = 0; i < n; i++) {
+    let clase = 0, seguridad = 0;
+    for (let c = 0; c < filas - 4; c++) {
+      const s = d[(4 + c) * n + i];
+      if (s > seguridad) { seguridad = s; clase = c; }
+    }
+    if (seguridad < SEGURIDAD_MINIMA) continue;
+    const w = d[2 * n + i] / escala, h = d[3 * n + i] / escala;
+    cajas.push({ clase, seguridad, w, h, x: (d[i] - x0) / escala - w / 2, y: (d[n + i] - y0) / escala - h / 2 });
+  }
+  // Varios recuadros pueden señalar el mismo daño: se queda el más seguro
+  cajas.sort((a, b) => b.seguridad - a.seguridad);
+  const finales = [];
+  for (const c of cajas) {
+    if (!finales.some(f => f.clase === c.clase && encimados(f, c) > 0.45)) finales.push(c);
+  }
+  return finales;
+}
+
+function encimados(a, b) {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  return w * h / (a.w * a.h + b.w * b.h - w * h);
+}
+
+function dibujar(cajas) {
+  cuadros.width = video.videoWidth;
+  cuadros.height = video.videoHeight;
+  const grosor = Math.max(3, cuadros.width / 200), letra = Math.max(16, cuadros.width / 32);
+  dibujo.lineWidth = grosor;
+  dibujo.font = `600 ${letra}px system-ui, sans-serif`;
+  for (const c of cajas) {
+    const texto = `${CLASES[c.clase]} ${Math.round(c.seguridad * 100)}%`;
+    dibujo.strokeStyle = dibujo.fillStyle = c.clase === 3 ? "#ff3b30" : "#ffcc00";
+    dibujo.strokeRect(c.x, c.y, c.w, c.h);
+    const y = Math.max(c.y, letra * 1.4);
+    dibujo.fillRect(c.x, y - letra * 1.4, dibujo.measureText(texto).width + letra * .6, letra * 1.4);
+    dibujo.fillStyle = "#000";
+    dibujo.fillText(texto, c.x + letra * .3, y - letra * .4);
+  }
+}
+
+async function ciclo() {
+  let antes = performance.now(), promedio = 0;
+  while (video.srcObject) {
+    const cuadro = prepararCuadro();
+    const salida = (await sesion.run({ [sesion.inputNames[0]]: cuadro.tensor }))[sesion.outputNames[0]];
+    const cajas = leerRecuadros(salida, cuadro);
+    dibujar(cajas);
+
+    const area = video.videoWidth * video.videoHeight;
+    for (let clase = 0; clase < CLASES.length; clase++) {
+      const deClase = cajas.filter(c => c.clase === clase);
+      seguidos[clase] = deClase.length ? seguidos[clase] + 1 : 0;
+      if (seguidos[clase] >= REPETICIONES) {
+        guardar(clase, Math.max(...deClase.map(c => c.w * c.h)) / area * 100);
+      }
+    }
+
+    const ahora = performance.now(), fps = 1000 / (ahora - antes);
+    antes = ahora;
+    promedio = promedio ? promedio * .9 + fps * .1 : fps;
+    const gps = posicion ? `GPS ±${Math.round(posicion.accuracy)} m` : "Buscando GPS, los daños aún no se guardan";
+    $("estado").textContent = `${promedio.toFixed(1)} cuadros por segundo. ${gps}. ${puntos.length} en el mapa.`;
+    await new Promise(requestAnimationFrame);  // deja respirar a la página
+  }
+}
+
+// ---- Botones ----
+$("iniciar").addEventListener("click", async () => {
+  if (video.srcObject) {
+    video.srcObject.getTracks().forEach(t => t.stop());
+    video.srcObject = null;
+    $("iniciar").textContent = "Encender cámara";
+    $("estado").textContent = "La cámara está apagada.";
+    return;
+  }
+  $("iniciar").disabled = true;
+  try {
+    $("estado").textContent = "Cargando el modelo (unos 10 MB la primera vez)...";
+    sesion ??= await ort.InferenceSession.create("modelo.onnx", { executionProviders: ["webgpu", "wasm"] });
+    $("estado").textContent = "Abriendo la cámara...";
+    video.srcObject = await navigator.mediaDevices.getUserMedia(
+      { video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false });
+    await video.play();
+    navigator.geolocation.watchPosition(p => {
+      if (!posicion) mapa.setView([p.coords.latitude, p.coords.longitude], 17);
+      posicion = p.coords;
+      yo.setLatLng([posicion.latitude, posicion.longitude]).addTo(mapa);
+    }, () => { posicion = null; }, { enableHighAccuracy: true, maximumAge: 1000 });
+    $("iniciar").textContent = "Apagar cámara";
+    ciclo().catch(mostrarError);
+  } catch (error) {
+    mostrarError(error);
+  } finally {
+    $("iniciar").disabled = false;
+  }
+});
+
+function mostrarError(error) {
+  $("estado").textContent = error.name === "NotAllowedError"
+    ? "Falta permiso para usar la cámara. Actívalo en el navegador y vuelve a intentar."
+    : `No se pudo iniciar: ${error.message}`;
+}
+
+$("descargar").addEventListener("click", () => {
+  // Mismas columnas que reportes.csv de la app de fotos
+  const filas = puntos.map(p => [p.lat, p.lon, `1 ${p.daño}`, p.gravedad, "", p.fecha].join(","));
+  const archivo = new Blob([["lat,lon,daños,gravedad,referencia,fecha", ...filas].join("\n")], { type: "text/csv" });
+  const enlace = document.createElement("a");
+  enlace.href = URL.createObjectURL(archivo);
+  enlace.download = "reportes.csv";
+  enlace.click();
+});
+
+$("borrar").addEventListener("click", () => {
+  puntos = [];
+  localStorage.removeItem("bachemap");
+  mostrarPuntos();
+});
+
+mostrarPuntos();
