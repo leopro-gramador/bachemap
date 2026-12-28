@@ -114,9 +114,11 @@ function dibujar(cajas) {
     dibujo.strokeStyle = dibujo.fillStyle = c.clase === 3 ? "#ff3b30" : "#ffcc00";
     dibujo.strokeRect(c.x, c.y, c.w, c.h);
     const y = Math.max(c.y, letra * 1.4);
-    dibujo.fillRect(c.x, y - letra * 1.4, dibujo.measureText(texto).width + letra * .6, letra * 1.4);
+    const ancho = dibujo.measureText(texto).width + letra * .6;
+    const x = Math.max(0, Math.min(c.x, cuadros.width - ancho));  // que no se corte en la orilla
+    dibujo.fillRect(x, y - letra * 1.4, ancho, letra * 1.4);
     dibujo.fillStyle = "#000";
-    dibujo.fillText(texto, c.x + letra * .3, y - letra * .4);
+    dibujo.fillText(texto, x + letra * .3, y - letra * .4);
   }
 }
 
