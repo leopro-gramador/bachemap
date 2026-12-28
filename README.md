@@ -32,6 +32,7 @@ Photos are never saved. They stay in memory while the page is open.
 | `preparar_datos.py` | Turns the RDD2022 labels into YOLO format and splits the photos |
 | `entrenar.py` | Trains and scores the model |
 | `entrenamiento.ipynb` | The same training, step by step, on a Google Colab GPU |
+| `en-vivo/` | Prototype of a live version: the phone camera, with the model running in the browser |
 | `test_funciones.py` | Tests for the rules |
 
 **Severity is a rule, not a prediction.** A pothole that fills at least 3% of the photo is *high*, a smaller one is *medium*, alligator cracking is *medium* and single cracks are *low*. A small pothole photographed up close looks big, so the app always calls it an estimate.
@@ -42,7 +43,17 @@ Photos are never saved. They stay in memory while the page is open.
 - **Data:** the India and China (motorbike) parts of [RDD2022](https://github.com/sekilab/RoadDamageDetector). India has most of the potholes.
 - **Split:** 4,954 photos to train and 892 to validate. Neighboring photos were taken seconds apart from a moving vehicle, so they are split in blocks of 50. Splitting them one by one would leak near-copies into validation and inflate the score.
 
-**Results:** the GPU training is still running. Scores per class will go here.
+**Results** on the 892 validation photos (YOLO11s, 640 px, 50 epochs on a Colab T4 GPU):
+
+| Damage | mAP50 | Precision | Recall |
+| --- | --- | --- | --- |
+| Transverse crack (D10) | 0.852 | 0.71 | 0.87 |
+| Alligator cracking (D20) | 0.721 | 0.67 | 0.66 |
+| Longitudinal crack (D00) | 0.713 | 0.68 | 0.68 |
+| Pothole (D40) | 0.518 | 0.59 | 0.46 |
+| **All** | **0.701** | | |
+
+Precision (how many detections are right) and recall (how much of the damage is found) are measured at the app's confidence threshold, 0.25. Potholes are the weakest class. Lowering the threshold to 0.15 finds more of them (recall 0.56), but then more than half of the pothole detections are wrong (precision 0.43), so the app keeps 0.25.
 
 ## Run it
 
@@ -55,6 +66,7 @@ Run the tests with `python -m pytest`.
 
 ## Limits
 
+- The model misses about half of the potholes in the validation photos.
 - The model has not been trained on streets in Mexico.
 - Shadows, patches and manhole covers can be mistaken for damage. Check each result before sending it.
 - The map shows the photos of the current session plus the ones saved in `reportes.csv`. There is no shared database yet.
